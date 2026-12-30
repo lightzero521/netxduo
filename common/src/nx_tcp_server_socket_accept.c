@@ -77,12 +77,16 @@ NX_IP *ip_ptr;
     /* Pickup the associated IP structure.  */
     ip_ptr =  socket_ptr -> nx_tcp_socket_ip_ptr;
 
+    /* Obtain the IP mutex so we can initiate accept processing for this socket.  */
+    tx_mutex_get(&(ip_ptr -> nx_ip_protection), TX_WAIT_FOREVER);
+
     /* If trace is enabled, insert this event into the trace buffer.  */
     NX_TRACE_IN_LINE_INSERT(NX_TRACE_TCP_SERVER_SOCKET_ACCEPT, ip_ptr, socket_ptr, wait_option, socket_ptr -> nx_tcp_socket_state, NX_TRACE_TCP_EVENTS, 0, 0);
 
     /* Check if the socket has already made a connection, return successful outcome to accept(). */
     if (socket_ptr -> nx_tcp_socket_state == NX_TCP_ESTABLISHED)
     {
+        tx_mutex_put(&(ip_ptr -> nx_ip_protection));
         return(NX_SUCCESS);
     }
 
@@ -92,15 +96,38 @@ NX_IP *ip_ptr;
     {
 
         /* Socket has either been closed or in the process of closing*/
+        tx_mutex_put(&(ip_ptr -> nx_ip_protection));
         return(NX_NOT_LISTEN_STATE);
     }
 
 
-    /* Obtain the IP mutex so we can initiate accept processing for this socket.  */
-    tx_mutex_get(&(ip_ptr -> nx_ip_protection), TX_WAIT_FOREVER);
-
     if (socket_ptr -> nx_tcp_socket_state == NX_TCP_LISTEN_STATE)
     {
+
+        /* Reset cleanup may clear the peer while the server is still bound.
+           Reject this stale binding before changing state or sending SYN+ACK.
+           An unbound listener can still accept before the first SYN.  */
+        if (socket_ptr -> nx_tcp_socket_bound_next)
+        {
+            UINT valid_peer = NX_FALSE;
+
+#ifndef NX_DISABLE_IPV4
+            valid_peer = (socket_ptr -> nx_tcp_socket_connect_ip.nxd_ip_version == NX_IP_VERSION_V4);
+#endif
+#ifdef FEATURE_NX_IPV6
+            if ((socket_ptr -> nx_tcp_socket_connect_ip.nxd_ip_version == NX_IP_VERSION_V6) &&
+                (socket_ptr -> nx_tcp_socket_ipv6_addr != NX_NULL))
+            {
+                valid_peer = NX_TRUE;
+            }
+#endif
+            if ((!valid_peer) || (!socket_ptr -> nx_tcp_socket_connect_interface) ||
+                (!socket_ptr -> nx_tcp_socket_connect_port))
+            {
+                tx_mutex_put(&(ip_ptr -> nx_ip_protection));
+                return(NX_NOT_LISTEN_STATE);
+            }
+        }
 
         /* Setup the initial sequence number.  */
         if (socket_ptr -> nx_tcp_socket_tx_sequence == 0)
